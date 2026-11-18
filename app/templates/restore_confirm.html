@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}确认整库恢复 - 同物异号核对工作台{% endblock %}
+{% block content %}
+
+<section class="card">
+  <h2>确认整库恢复</h2>
+  <div class="confirm-box">
+    <p style="margin:0 0 10px"><strong>该操作会用备份整体替换当前目录，请逐项核对后再确认。</strong></p>
+    <dl class="summary">
+      <dt>备份导出时间</dt><dd>{{ exported_at }}</dd>
+      <dt>备份内状态版本</dt><dd><code>{{ backup_state_version }}</code></dd>
+      <dt>备份记录数 / 判断数</dt><dd>{{ record_count }} 条 / {{ judgment_count }} 条</dd>
+      <dt>当前记录数 / 判断数</dt><dd>{{ current_record_count }} 条 / {{ current_judgment_count }} 条</dd>
+      <dt>确认后状态版本</dt><dd><code>{{ state_version }}</code> → <code>{{ state_version + 1 }}</code></dd>
+    </dl>
+  </div>
+  <p class="muted" style="margin-top:0">
+    恢复后记录与判断的 ID 与备份完全一致，去重组按备份中的同物判断重新构建；
+    当前库中不在备份内的记录与判断将全部移除。恢复在单事务内完成，失败或中断时当前目录保持不变。
+  </p>
+  <form action="{{ url_for('restore_confirm') }}" method="post">
+    {# 令牌：确认页渲染时的整库版本；恢复在锁内再次核对，期间有其他恢复发生则拒绝 #}
+    <input type="hidden" name="state_version" value="{{ state_version }}">
+    {# 备份原文随表单回传，服务端确认时重新完整校验，不依赖临时暂存 #}
+    <input type="hidden" name="backup_json" value="{{ raw_json }}">
+    <div class="row">
+      <button type="submit" class="danger"
+              onclick="return confirm('确认用该备份整库替换当前目录？此操作不可撤销（但可再次恢复其他备份）。');">
+        确认整库恢复
+      </button>
+      <a class="btn secondary" href="{{ url_for('backup_page') }}">取消</a>
+    </div>
+  </form>
+</section>
+
+{% endblock %}

@@ -3,6 +3,7 @@
 import csv
 import io
 import os
+from datetime import datetime
 
 from flask import (
     Flask,
@@ -14,11 +15,17 @@ from flask import (
     url_for,
 )
 
+from . import backup as backupmod
 from . import db as dbmod
 from .csvutil import CsvImportError, parse_catalog
 from .logic import DIFFERENT, SAME, group_sizes
 
 VERDICT_LABEL = {SAME: "同物", DIFFERENT: "异物"}
+MAX_BACKUP_BYTES = 10 * 1024 * 1024
+STALE_MESSAGE = (
+    "此页面基于恢复前的旧状态，写入已被拒绝，请重新载入页面后再操作"
+    "（记录 ID 可能已被恢复重排，旧页面的选择不再可信）"
+)
 
 
 def create_app(db_path=None):
@@ -31,6 +38,30 @@ def create_app(db_path=None):
 
     def get_db():
         return dbmod.connect(app.config["DB_PATH"])
+
+    def _form_version():
+        """读取写表单携带的状态版本令牌。
+
+        返回 int 表示页面令牌；返回 None 表示表单缺失/伪造令牌——按过期处理，
+        数据层约定 None 为“不校验”，因此路由在 None 时直接拒绝，不下发到数据层。
+        """
+        raw = request.form.get("state_version", "")
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            return None
+
+    def _reject_if_missing_token():
+        raw = request.form.get("state_version", "")
+        try:
+            int(raw)
+        except (TypeError, ValueError):
+            return _stale_response()
+        return None
+
+    def _stale_response():
+        flash(("error", STALE_MESSAGE), "error")
+        return redirect(url_for("index"))
 
     def record_index(snapshot):
         return {r.id: r for r in snapshot["records"]}
@@ -81,6 +112,7 @@ def create_app(db_path=None):
             group_map=snapshot["group_map"],
             group_sizes=group_sizes(snapshot["groups"]),
             multi_group_count=sum(1 for g in snapshot["groups"] if len(g["members"]) > 1),
+            state_version=snapshot["state_version"],
             verdict_label=VERDICT_LABEL,
         )
 
@@ -99,9 +131,17 @@ def create_app(db_path=None):
         except CsvImportError as exc:
             flash(("error", "导入失败：%s" % exc), "error")
             return redirect(url_for("index"))
+        expected_version = _form_version()
+        rejected = _reject_if_missing_token()
+        if rejected is not None:
+            return rejected
         conn = get_db()
         try:
-            inserted, skipped = dbmod.insert_records(conn, rows)
+            inserted, skipped = dbmod.insert_records(
+                conn, rows, expected_version=expected_version
+            )
+        except dbmod.StaleStateError:
+            return _stale_response()
         finally:
             conn.close()
         msg = "导入完成：新增 %d 条，跳过 %d 条（来源+原编号已存在的记录不重复写入，原记录不改写）" % (
@@ -122,6 +162,10 @@ def create_app(db_path=None):
             flash(("error", "判断类型必须是 same 或 different"), "error")
             return redirect(url_for("index"))
 
+        expected_version = _form_version()
+        rejected = _reject_if_missing_token()
+        if rejected is not None:
+            return rejected
         conn = get_db()
         try:
             snapshot = dbmod.get_snapshot(conn)
@@ -129,7 +173,12 @@ def create_app(db_path=None):
             if a not in valid_ids or b not in valid_ids:
                 flash(("error", "所选记录不存在，请刷新页面后重试"), "error")
                 return redirect(url_for("index"))
-            result = dbmod.add_judgment(conn, a, b, verdict)
+            try:
+                result = dbmod.add_judgment(
+                    conn, a, b, verdict, expected_version=expected_version
+                )
+            except dbmod.StaleStateError:
+                return _stale_response()
             by_id = record_index(snapshot)
             if result["status"] == "ok":
                 flash((
@@ -155,15 +204,24 @@ def create_app(db_path=None):
 
     @app.route("/judgment/<int:judgment_id>/undo", methods=["POST"])
     def undo(judgment_id):
+        expected_version = _form_version()
+        rejected = _reject_if_missing_token()
+        if rejected is not None:
+            return rejected
         conn = get_db()
         try:
-            target = dbmod.get_judgment(conn, judgment_id)
-            if target is None:
+            # 过期页面优先拦截：即使目标判断不存在，也必须返回“请重载”而非
+            # “判断不存在”，否则恢复后 ID 重用会让旧页面得到误导性反馈
+            try:
+                ok = dbmod.delete_judgment(
+                    conn, judgment_id, expected_version=expected_version
+                )
+            except dbmod.StaleStateError:
+                return _stale_response()
+            if not ok:
                 flash(("error", "判断 #%d 不存在或已被撤销" % judgment_id), "error")
             else:
-                ok = dbmod.delete_judgment(conn, judgment_id)
-                if ok:
-                    flash(("ok", "已撤销判断 #%s，分组已按剩余判断重新形成" % judgment_id), "ok")
+                flash(("ok", "已撤销判断 #%s，分组已按剩余判断重新形成" % judgment_id), "ok")
         finally:
             conn.close()
         return redirect(url_for("index"))
@@ -197,6 +255,116 @@ def create_app(db_path=None):
                 "Content-Disposition": "attachment; filename=dereplication_mapping.csv"
             },
         )
+
+    # ---------- 备份与恢复 ----------
+
+    def _backup_attachment_headers(exported_at):
+        stamp = exported_at.strftime("%Y%m%d-%H%M%S")
+        return {
+            "Content-Disposition":
+                "attachment; filename=catalog-backup-%s.json" % stamp
+        }
+
+    @app.route("/backup")
+    def backup_page():
+        conn = get_db()
+        try:
+            snapshot = dbmod.get_snapshot(conn)
+        finally:
+            conn.close()
+        return render_template(
+            "backup.html",
+            record_count=len(snapshot["records"]),
+            judgment_count=len(snapshot["judgments"]),
+            group_count=len(snapshot["groups"]),
+            state_version=snapshot["state_version"],
+        )
+
+    @app.route("/backup/download")
+    def backup_download():
+        conn = get_db()
+        try:
+            # 备份在单个读事务快照中生成，保证对应某一完整状态，不与写入混读
+            snapshot = dbmod.get_snapshot(conn)
+        finally:
+            conn.close()
+        exported_at = datetime.now().replace(microsecond=0)
+        payload = backupmod.build_backup(snapshot, exported_at.isoformat(sep=" "))
+        return Response(
+            backupmod.dump_backup(payload),
+            mimetype="application/json; charset=utf-8",
+            headers=_backup_attachment_headers(exported_at),
+        )
+
+    @app.route("/restore/preview", methods=["POST"])
+    def restore_preview():
+        """第一步：上传备份并做完整校验，通过后展示确认页（不写库）。"""
+        file = request.files.get("backup_file")
+        if file is None or not file.filename:
+            flash(("error", "请先选择要恢复的备份 JSON 文件"), "error")
+            return redirect(url_for("backup_page"))
+        raw = file.read()
+        if len(raw) > MAX_BACKUP_BYTES:
+            flash(("error", "备份文件超过 10MB 限制"), "error")
+            return redirect(url_for("backup_page"))
+        try:
+            payload = backupmod.parse_backup(raw)
+            records, judgments = backupmod.validate_backup(payload)
+        except backupmod.BackupError as exc:
+            flash(("error", "备份校验未通过，已拒绝恢复，当前目录未改动：%s" % exc), "error")
+            return redirect(url_for("backup_page"))
+
+        conn = get_db()
+        try:
+            current = dbmod.get_snapshot(conn)
+            current_version = current["state_version"]
+        finally:
+            conn.close()
+        # 原文回传确认页：恢复以再次校验后的内容为准，服务端不暂存文件
+        return render_template(
+            "restore_confirm.html",
+            raw_json=raw.decode("utf-8-sig"),
+            record_count=len(records),
+            judgment_count=len(judgments),
+            backup_state_version=payload["state_version"],
+            exported_at=payload["exported_at"],
+            current_record_count=len(current["records"]),
+            current_judgment_count=len(current["judgments"]),
+            state_version=current_version,
+        )
+
+    @app.route("/restore/confirm", methods=["POST"])
+    def restore_confirm():
+        """第二步：确认整库恢复。再次校验 + 单事务整体替换。"""
+        raw_text = request.form.get("backup_json", "")
+        expected_version = _form_version()
+        rejected = _reject_if_missing_token()
+        if rejected is not None:
+            return rejected
+        try:
+            payload = backupmod.parse_backup(raw_text)
+            records, judgments = backupmod.validate_backup(payload)
+        except backupmod.BackupError as exc:
+            flash(("error", "备份校验未通过，已拒绝恢复，当前目录未改动：%s" % exc), "error")
+            return redirect(url_for("backup_page"))
+
+        conn = get_db()
+        try:
+            try:
+                new_version = dbmod.restore_snapshot(
+                    conn, records, judgments, expected_version=expected_version
+                )
+            except dbmod.StaleStateError:
+                return _stale_response()
+        finally:
+            conn.close()
+        flash((
+            "ok",
+            "整库恢复完成：已恢复 %d 条记录、%d 条判断，记录与判断 ID 均按备份保留，"
+            "去重组已重新构建（状态版本 %d → %d）。此前打开的旧页面写入将被拒绝，请重新载入。"
+            % (len(records), len(judgments), expected_version, new_version),
+        ), "ok")
+        return redirect(url_for("index"))
 
     return app
 

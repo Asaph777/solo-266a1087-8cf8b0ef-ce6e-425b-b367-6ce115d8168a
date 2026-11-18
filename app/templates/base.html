@@ -44,13 +44,31 @@
     label.verdict { margin-right:6px; }
     .empty { color:#6b7684; padding:14px 0; }
     code { background:#eef2f7; padding:1px 5px; border-radius:4px; }
+    nav { background:#0d1e3c; padding:0 24px; display:flex; gap:4px; }
+    nav a { color:#b8c4d8; text-decoration:none; padding:9px 14px; font-size:13px;
+            border-bottom:2px solid transparent; }
+    nav a:hover { color:#fff; }
+    nav a.active { color:#fff; border-bottom-color:#6ea8fe; }
+    .token-note { font-size:12px; color:#6b7684; margin-top:8px; }
+    .confirm-box { background:#fff8e6; border:1px solid #ecd98f; border-radius:8px;
+                   padding:12px 16px; margin:12px 0; }
+    dl.summary { display:grid; grid-template-columns: max-content 1fr; gap:4px 18px;
+                 margin:0; font-size:14px; }
+    dl.summary dt { color:#6b7684; }
+    dl.summary dd { margin:0; font-weight:600; }
   </style>
 </head>
 <body>
 <header>
   <h1>藏品同物异号核对工作台</h1>
-  <p>上传目录 CSV → 逐条确认同物 / 异物（同物关系自动传递，异物不得同组）→ 下载去重组映射；原记录永不改写，判断可撤销。</p>
+  <p>上传目录 CSV → 逐条确认同物 / 异物（同物关系自动传递，异物不得同组）→ 下载去重组映射；原记录永不改写，判断可撤销，整库可备份恢复。</p>
 </header>
+<nav>
+  <a href="{{ url_for('index') }}"
+     class="{{ 'active' if request.endpoint == 'index' }}">核对工作台</a>
+  <a href="{{ url_for('backup_page') }}"
+     class="{{ 'active' if request.endpoint in ('backup_page', 'restore_preview', 'restore_confirm') }}">备份与恢复</a>
+</nav>
 <main>
   {% with messages = get_flashed_messages(with_categories=true) %}
     {% for category, msg in messages %}

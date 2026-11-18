@@ -4,6 +4,7 @@
 <section class="card">
   <h2>1. 上传目录 CSV（列：来源、原编号、名称）</h2>
   <form action="{{ url_for('upload') }}" method="post" enctype="multipart/form-data" class="row">
+    <input type="hidden" name="state_version" value="{{ state_version }}">
     <input type="file" name="csv_file" accept=".csv,text/csv" required>
     <button type="submit">上传并核对唯一性</button>
   </form>
@@ -48,6 +49,7 @@
 
 {% if records %}
 <form id="judge-form" action="{{ url_for('judge') }}" method="post" class="judge-bar">
+  <input type="hidden" name="state_version" value="{{ state_version }}">
   <strong>3. 核对两条记录：</strong>
   <label>记录A <input type="number" name="record_a" min="1" required style="width:90px"></label>
   <label>记录B <input type="number" name="record_b" min="1" required style="width:90px"></label>
@@ -87,6 +89,7 @@
         <td>
           <form class="inline" action="{{ url_for('undo', judgment_id=j.id) }}" method="post"
                 onsubmit="return confirm('确认撤销判断 #{{ j.id }}？分组将按剩余判断重新计算。');">
+            <input type="hidden" name="state_version" value="{{ state_version }}">
             <button type="submit" class="danger">撤销</button>
           </form>
         </td>
@@ -100,9 +103,17 @@
 </section>
 
 <section class="card">
-  <h2>5. 下载去重组映射</h2>
+  <h2>5. 下载去重组映射 / 备份恢复</h2>
   <p class="muted">映射在单个数据库事务快照中生成，对应某一完整判断状态；每条原记录一行，含其所属去重组。</p>
-  <a class="btn secondary" href="{{ url_for('download_mapping') }}">下载 dereplication_mapping.csv</a>
+  <div class="row">
+    <a class="btn secondary" href="{{ url_for('download_mapping') }}">下载 dereplication_mapping.csv</a>
+    <a class="btn secondary" href="{{ url_for('backup_page') }}">前往备份与恢复页</a>
+  </div>
+  <p class="token-note">
+    当前整库状态版本令牌：<code>{{ state_version }}</code>。
+    本页所有写入（导入、判定、撤销）都会携带该令牌；一旦其他页面完成整库恢复，
+    本页提交将被拒绝并提示重载，即使记录 ID 被重用也不例外。
+  </p>
 </section>
 
 {% endblock %}

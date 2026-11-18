@@ -65,7 +65,8 @@ def test_duplicate_combo_skipped_not_overwritten(app):
 
 def test_upload_endpoint_rejects_in_file_duplicates(client):
     data = {
-        "csv_file": (io.BytesIO("来源,原编号,名称\nA,1,x\nA,1,y\n".encode()), "c.csv")
+        "csv_file": (io.BytesIO("来源,原编号,名称\nA,1,x\nA,1,y\n".encode()), "c.csv"),
+        "state_version": 1,
     }
     resp = client.post("/upload", data=data, content_type="multipart/form-data",
                        follow_redirects=True)
@@ -81,7 +82,7 @@ def test_full_upload_then_mapping_download(client):
                             "sample_catalog.csv"), "rb").read()
     resp = client.post(
         "/upload",
-        data={"csv_file": (io.BytesIO(raw), "sample.csv")},
+        data={"csv_file": (io.BytesIO(raw), "sample.csv"), "state_version": 1},
         content_type="multipart/form-data",
     )
     assert resp.status_code == 302
@@ -102,18 +103,18 @@ def test_judge_conflict_chain_and_undo(app, client):
     # 1 same 2, 2 same 3
     for a, b in ((1, 2), (2, 3)):
         resp = client.post("/judge", data={"record_a": a, "record_b": b,
-                                           "verdict": SAME})
+                                           "verdict": SAME, "state_version": 1})
         assert resp.status_code == 302
     # 1 different 3 -> 冲突，带判断链
     resp = client.post("/judge", data={"record_a": 1, "record_b": 3,
-                                       "verdict": DIFFERENT},
+                                       "verdict": DIFFERENT, "state_version": 1},
                        follow_redirects=True)
     assert "操作被拒绝".encode() in resp.data
     assert "判断链".encode() in resp.data
     conn = _conn(app)
     assert len(dbmod.get_snapshot(conn)["judgments"]) == 2  # 原状未变
     # 撤销 #1 后：2-3 仍同组，1 单独
-    client.post("/judgment/1/undo")
+    client.post("/judgment/1/undo", data={"state_version": 1})
     snap = dbmod.get_snapshot(conn)
     gmap = snap["group_map"]
     assert gmap[2] == gmap[3]

@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}备份与恢复 - 同物异号核对工作台{% endblock %}
+{% block content %}
+
+<section class="card">
+  <h2>1. 下载整库备份（JSON）</h2>
+  <p class="muted" style="margin-top:0">
+    备份在单个数据库读事务快照中生成，<strong>对应某一完整状态</strong>，包含全部原记录
+    （ID、来源、原编号、名称）与全部判断（判断 ID、两条记录、同物/异物结论）。
+    去重组是同物判断的派生视图，不写入备份；恢复后按判断自动重新构建。
+  </p>
+  <dl class="summary">
+    <dt>当前记录数</dt><dd>{{ record_count }}</dd>
+    <dt>当前判断数</dt><dd>{{ judgment_count }}</dd>
+    <dt>当前去重组数</dt><dd>{{ group_count }}</dd>
+    <dt>当前状态版本令牌</dt><dd><code>{{ state_version }}</code></dd>
+  </dl>
+  <p style="margin-bottom:0">
+    <a class="btn" href="{{ url_for('backup_download') }}">下载整库备份 JSON</a>
+  </p>
+</section>
+
+<section class="card">
+  <h2>2. 上传备份并恢复整库</h2>
+  <form action="{{ url_for('restore_preview') }}" method="post"
+        enctype="multipart/form-data" class="row">
+    <input type="hidden" name="state_version" value="{{ state_version }}">
+    <input type="file" name="backup_file" accept=".json,application/json" required>
+    <button type="submit">上传并校验备份</button>
+  </form>
+  <p class="muted" style="margin-bottom:0">
+    上传后先进入确认页，<strong>不会立即改库</strong>。确认恢复时整库将被备份内容整体替换：
+    记录与判断的 ID 按备份原样保留，自增序列从备份最大 ID 之后继续，去重组重新构建。
+    备份格式错误、违反原有唯一性、引用不存在的记录或存在同物异物矛盾时，恢复会被整项拒绝，
+    当前目录保持不变。
+  </p>
+</section>
+
+<section class="card">
+  <h2>恢复规则与并发说明</h2>
+  <ul class="muted" style="margin-bottom:0; padding-left:20px;">
+    <li>恢复与导入、判定、撤销共用同一数据库写锁，按整项先后生效，不会互相穿插。</li>
+    <li>恢复成功后状态版本令牌 +1；恢复前打开的旧页面再提交任何写入都会被拒绝并提示重载，
+        即使记录 ID 被重用、恢复的是同一份备份或服务曾重启，也无法绕过（令牌持久化在数据库中）。</li>
+    <li>恢复在单个数据库事务内完成：任一步失败或进程中断，已提交的都只有完整旧目录或完整恢复结果，
+        不会出现半截数据；备份与映射下载均取自事务快照，不会混读。</li>
+  </ul>
+</section>
+
+{% endblock %}
